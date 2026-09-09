@@ -49,7 +49,7 @@ NC     := \033[0m # No Color
         install-filebrowser uninstall-filebrowser \
         install-samba uninstall-samba samba-bind-all samba-allow-interfaces \
         install-nginx-download uninstall-nginx-download \
-        install-derper uninstall-derper \
+        install-derper uninstall-derper derper-gencert \
         gitlint gitlint-all pre-commit commit-msg install-hooks remove-hooks list-scripts info version show-regex
 
 # Default target
@@ -347,6 +347,16 @@ uninstall-derper: ## Stop and uninstall Tailscale DERP service
 	@if [ -f $(DERPER_INSTALL_SCRIPT) ]; then \
 		chmod +x $(DERPER_INSTALL_SCRIPT); \
 		sudo ./$(DERPER_INSTALL_SCRIPT) uninstall; \
+	else \
+		printf "$(RED)Error: DERP script not found at $(DERPER_INSTALL_SCRIPT)$(NC)\n"; \
+		exit 1; \
+	fi
+
+derper-gencert: ## Regenerate Apple-compliant 365-day TLS certificate for DERP
+	@printf "$(BLUE)Regenerating Apple-compliant TLS certificate for DERP...$(NC)\n"
+	@if [ -f $(DERPER_INSTALL_SCRIPT) ]; then \
+		chmod +x $(DERPER_INSTALL_SCRIPT); \
+		sudo ./$(DERPER_INSTALL_SCRIPT) gencert; \
 	else \
 		printf "$(RED)Error: DERP script not found at $(DERPER_INSTALL_SCRIPT)$(NC)\n"; \
 		exit 1; \

@@ -1,27 +1,60 @@
 # derper_install.sh 使用说明
 
 ## 脚本简介
-Tailscale DERP 中继节点的自动化部署与管理脚本。
-DERP (Designated Encrypted Relay for Packets) 节点用于在 Tailscale P2P 直连失败时，进行高强度加密的中继通信。此脚本自动为您配置域名、端口，并利用 SysV 服务进行持久化管理。
+这是一个用于自动化部署与运维 Tailscale 自建 DERP 中继服务器与 STUN UDP 打洞服务器的脚本：
+1. **符合 Apple 安全规范（365天有效期 + SAN + ServerAuth）**：
+   - 自动生成符合 iOS 13+ / macOS 10.15+「证书有效期不得超过 398 天」安全策略的自签名 TLS 证书；
+   - 自动注入 `subjectAltName` (SAN) 与 `extendedKeyUsage = serverAuth` (ServerAuthEKU)，彻底杜绝 Apple 设备及 Shadowrocket 报 `Trust evaluate failure` 错误。
+2. **原生 STUN UDP 打洞支持（解决 UDP: false 问题）**：
+   - 默认开启 STUN 端口（默认 3478 UDP），并在防火墙中自动放行对应端口；
+   - 让 Tailscale 客户端执行 `tailscale netcheck` 时能够正常获取公网映射地址，恢复两端设备间的 P2P UDP 直连打洞能力。
+3. **服务守护与管理**：
+   - 自动注册 `/etc/init.d/derper` 系统服务，支持一键启停、状态监控与实时日志查看。
+4. **一键重新生成合规证书**：
+   - 提供 `gencert` 命令，支持已有老节点一键无损重签 365 天合规新证书并热加载。
 
-## 使用示例
+---
 
-### 1. 默认安装 (基于脚本内置变量)
-如果您已经修改了脚本内的默认参数，可以直接运行：
+## 常用命令示例
+
+### 1. 默认快速安装与部署
 ```bash
 sudo ./scripts/derper_install.sh
+# 或通过 Makefile:
+make install-derper
 ```
 
-### 2. 传递参数运行
-顺序为 `域名` -> `端口` -> `安装路径` -> `日志文件`：
+### 2. 自定义参数安装（域名、TCP端口、STUN UDP端口）
 ```bash
-sudo ./scripts/derper_install.sh derp.my-domain.com 50003 /opt/derp /var/log/derper.log
+# 格式: sudo ./scripts/derper_install.sh [域名] [DERP端口] [STUN端口]
+sudo ./scripts/derper_install.sh rmlb1495562.bohrium.tech 50003 3478
 ```
 
-### 3. 基于环境变量运行 (推荐自动化运维方案)
+### 3. 一键重新生成 365 天 Apple 合规自签名证书并重启
+适用于证书过期或老版本 10 年证书需更换为 365 天合规证书的场景：
 ```bash
-export DOMAIN="derp.my-domain.com"
-export PORT="50003"
-sudo -E ./scripts/derper_install.sh
+sudo ./scripts/derper_install.sh gencert rmlb1495562.bohrium.tech
+# 或通过 Makefile:
+make derper-gencert
 ```
 
+### 4. 服务状态与日志查看
+```bash
+# 查看服务状态
+service derper status
+
+# 查看实时运行日志
+service derper logs
+# 或:
+tail -f /root/derp/derper.log
+
+# 重启服务
+service derper restart
+```
+
+### 5. 卸载 DERP 服务
+```bash
+sudo ./scripts/derper_install.sh uninstall
+# 或通过 Makefile:
+make uninstall-derper
+```

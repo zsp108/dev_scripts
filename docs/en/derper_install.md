@@ -1,27 +1,55 @@
 # derper_install.sh Usage Guide
 
-## Introduction
-Automated deployment and management script for Tailscale DERP relay nodes.
-DERP (Designated Encrypted Relay for Packets) nodes provide strongly encrypted relay communication when Tailscale P2P direct connections fail. This script automatically configures your domain, port, and uses SysV services for persistent management.
+## Overview
+An automated deployment and operations script for Tailscale Custom DERP Relay and STUN UDP punch servers:
+1. **Apple TLS Compliance (365-day validity, SAN & ServerAuth EKU)**:
+   - Enforces certificate validity <= 365 days to comply with Apple's strict 398-day limit (macOS 10.15+ / iOS 13+).
+   - Injects `subjectAltName` and `serverAuth` extended key usage, preventing `Trust evaluate failure` on Apple devices & Shadowrocket.
+2. **STUN UDP Support (Resolves UDP: false)**:
+   - Enables STUN UDP port (default 3478 UDP) with automatic firewall configuration.
+   - Restores NAT mapping detection in `tailscale netcheck` and enables direct peer-to-peer UDP hole punching.
+3. **Service Daemon & Operations**:
+   - Registers `/etc/init.d/derper` service with start, stop, restart, status, and live log tailing.
+4. **One-Click Certificate Regeneration**:
+   - Supports `gencert` command to regenerate and hot-reload Apple-compliant certificates on existing servers.
+
+---
 
 ## Usage Examples
 
-### 1. Default Installation (Based on script's internal variables)
-If you have already modified the default parameters within the script, run directly:
+### 1. Default Quick Installation
 ```bash
 sudo ./scripts/derper_install.sh
+# Or via Makefile:
+make install-derper
 ```
 
-### 2. Run with Positional Parameters
-The sequence is `Domain` -> `Port` -> `Install Path` -> `Log File`:
+### 2. Custom Parameters Installation
 ```bash
-sudo ./scripts/derper_install.sh derp.my-domain.com 50003 /opt/derp /var/log/derper.log
+# Syntax: sudo ./scripts/derper_install.sh [domain] [port] [stun_port]
+sudo ./scripts/derper_install.sh rmlb1495562.bohrium.tech 50003 3478
 ```
 
-### 3. Run based on Environment Variables (Recommended for automated ops)
+### 3. Regenerate Apple-Compliant 365-Day Certificate
 ```bash
-export DOMAIN="derp.my-domain.com"
-export PORT="50003"
-sudo -E ./scripts/derper_install.sh
+sudo ./scripts/derper_install.sh gencert rmlb1495562.bohrium.tech
+# Or via Makefile:
+make derper-gencert
 ```
 
+### 4. Service Management & Logs
+```bash
+# Check status
+service derper status
+
+# View live logs
+service derper logs
+
+# Restart service
+service derper restart
+```
+
+### 5. Uninstall DERP Service
+```bash
+sudo ./scripts/derper_install.sh uninstall
+```
