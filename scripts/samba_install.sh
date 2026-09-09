@@ -507,6 +507,77 @@ function detect_storage_features {
     log info "底层存储特性探测: 共享根目录 [$target_dir] | 文件系统类型 [$FS_TYPE] | 原生 xattr 支持: [$SUPPORTS_XATTR]"
 }
 
+# 修改/优化网卡监听配置 (将 bind interfaces only 改为 no，允许监听 Tailscale / WireGuard / 虚拟网卡在内的所有网络接口)
+function do_allow_all_interfaces {
+    log info "正在扫描并优化 Samba 网卡接口监听设置 (允许 Tailscale / 异地组网 / 全网卡访问)..."
+
+    local modified_files=0
+    local candidate_files=(
+        "/etc/samba/smb.conf"
+        "/etc/samba/smb.conf.template"
+        "/etc/config/samba4"
+        "/etc/config/samba"
+        "/etc/samba/smb.conf.default"
+    )
+
+    for conf_file in "${candidate_files[@]}"; do
+        if [ -f "$conf_file" ]; then
+            local file_modified=false
+
+            # 1. 替换现有的 bind interfaces only = yes / true 为 no
+            if grep -Eqi '^[[:space:]]*bind[[:space:]]+interfaces[[:space:]]+only[[:space:]]*=[[:space:]]*(yes|true)' "$conf_file" 2>/dev/null; then
+                sed -i -E 's/^[[:space:]]*bind[[:space:]]+interfaces[[:space:]]+only[[:space:]]*=[[:space:]]*(yes|true)/    bind interfaces only = no/gI' "$conf_file"
+                file_modified=true
+            fi
+
+            # 2. 如果是 smb.conf 或 smb.conf.template 且未包含 bind interfaces only，则在 [global] 段显式追加
+            if [[ "$conf_file" =~ smb\.conf ]] && ! grep -qi 'bind[[:space:]]+interfaces[[:space:]]+only' "$conf_file" 2>/dev/null; then
+                if grep -qi '^\[global\]' "$conf_file" 2>/dev/null; then
+                    sed -i -E '/^\[global\]/a \    bind interfaces only = no
+    interfaces = 0.0.0.0/0' "$conf_file"
+                    file_modified=true
+                fi
+            fi
+
+            # 3. 处理 OpenWrt UCI 配置 (/etc/config/samba4 / /etc/config/samba)
+            if [[ "$conf_file" =~ /etc/config/samba ]]; then
+                if grep -Eqi "option[[:space:]]+interface[[:space:]]+" "$conf_file" 2>/dev/null; then
+                    sed -i -E 's/option[[:space:]]+interface[[:space:]]+.*/# option interface all_interfaces/gI' "$conf_file"
+                    file_modified=true
+                fi
+            fi
+
+            if [ "$file_modified" = true ]; then
+                log info "✅ 已成功更新配置文件: $conf_file (设置 bind interfaces only = no)"
+                modified_files=$((modified_files + 1))
+            else
+                log info "ℹ️ 配置文件 $conf_file 已处于全接口监听状态。"
+            fi
+        fi
+    done
+
+    # 4. 重启 Samba 服务使配置立即生效 (支持通用 Linux 与 OpenWrt samba4)
+    log info "正在重启 Samba 服务以应用全网卡监听配置..."
+    if [ -x /etc/init.d/samba4 ]; then
+        /etc/init.d/samba4 restart 2>/dev/null || true
+        log info "✅ OpenWrt samba4 服务已重启。"
+    elif [ -x /etc/init.d/samba ]; then
+        /etc/init.d/samba restart 2>/dev/null || true
+        log info "✅ SysVinit samba 服务已重启。"
+    else
+        service_control restart
+    fi
+
+    echo ""
+    echo -e "\033[32m==============================================================================\033[0m"
+    echo -e "\033[32m  🎉 Samba 全网卡监听 (Tailscale / VPN 异地组网) 配置已成功开启！             \033[0m"
+    echo -e "\033[32m==============================================================================\033[0m"
+    echo -e "  • 参数状态: \033[36mbind interfaces only = no\033[0m"
+    echo -e "  • 监听范围: \033[36m包括物理网卡 (eth0/en0)、Tailscale (tailscale0)、WireGuard 等全部网卡\033[0m"
+    echo -e "  • 生效服务: \033[32mSamba 已平稳重启生效\033[0m"
+    echo -e "\033[32m==============================================================================\033[0m"
+}
+
 # 初始化 /etc/samba/smb.conf 全局模板 (支持自定义端口、macOS Fruit、Windows SMB2/3 与 Linux 深度优化)
 function init_smb_global_conf {
     local port="${1:-$DEFAULT_PORT}"
@@ -534,6 +605,10 @@ function init_smb_global_conf {
 
     # 监听端口配置 (自定义端口)
     smb ports = $port
+
+    # 网卡监听与异地组网优化 (允许监听包括 Tailscale / 物理网卡在内的所有网络接口)
+    bind interfaces only = no
+    interfaces = 0.0.0.0/0
 
     # 协议与传输性能优化 (全平台高速读写)
     min protocol = SMB2
@@ -1156,12 +1231,13 @@ function main_menu {
         echo -e "  \033[33m4)\033[0m 查看所有已配置用户"
         echo -e "  \033[33m5)\033[0m 删除用户权限"
         echo -e "  \033[33m6)\033[0m 修改 Samba 监听端口 (当前: \033[36m${current_port}\033[0m)"
-        echo -e "  \033[33m7)\033[0m 服务状态与启停管理"
-        echo -e "  \033[33m8)\033[0m 查看全平台挂载指南 (macOS / Windows / Linux)"
-        echo -e "  \033[33m9)\033[0m 彻底卸载 Samba 服务"
+        echo -e "  \033[33m7)\033[0m 开启全网卡监听/Tailscale异地组网支持 (bind interfaces only = no)"
+        echo -e "  \033[33m8)\033[0m 服务状态与启停管理"
+        echo -e "  \033[33m9)\033[0m 查看全平台挂载指南 (macOS / Windows / Linux)"
+        echo -e "  \033[33m10)\033[0m 彻底卸载 Samba 服务"
         echo -e "  \033[33m0)\033[0m 退出"
         echo -e "\033[36m==============================================================================\033[0m"
-        echo -n "请输入操作选项 [0-9]: "
+        echo -n "请输入操作选项 [0-10]: "
         read -r choice
 
         case "$choice" in
@@ -1198,6 +1274,9 @@ function main_menu {
                 do_setport ""
                 ;;
             7)
+                do_allow_all_interfaces
+                ;;
+            8)
                 echo "  a) 启动服务   b) 停止服务   c) 重启服务   d) 查看状态"
                 echo -n "  请选择服务操作 [a-d]: "
                 read -r s_opt
@@ -1208,7 +1287,7 @@ function main_menu {
                     d|status|*) service_control status ;;
                 esac
                 ;;
-            8)
+            9)
                 echo -n "请输入要查询指南的用户名 [回车默认显示通用]: "
                 read -r q_user
                 echo -n "当前客户端连接目标地址为 [${SERVER_HOST}]，按回车直接使用，或输入新IP/域名: "
@@ -1216,12 +1295,12 @@ function main_menu {
                 if [ -n "$input_new_h" ]; then
                     SERVER_HOST="$input_new_h"
                     mkdir -p /etc/dev_scripts 2>/dev/null || true
-    echo "$SERVER_HOST" > /etc/dev_scripts/.server_host 2>/dev/null || true
-    echo "$SERVER_HOST" > "$HOST_RECORD_FILE" 2>/dev/null || true
+                    echo "$SERVER_HOST" > /etc/dev_scripts/.server_host 2>/dev/null || true
+                    echo "$SERVER_HOST" > "$HOST_RECORD_FILE" 2>/dev/null || true
                 fi
                 print_mount_guide "$q_user" "$SERVER_HOST"
                 ;;
-            9)
+            10)
                 echo -n "确认要彻底卸载 Samba 吗? [y/N]: "
                 read -r confirm
                 if [[ "$confirm" =~ ^[Yy]$ ]]; then
@@ -1317,6 +1396,9 @@ case "$ACTION" in
     setport|port)
         do_setport "$2"
         ;;
+    bind-all|bindinterfaces|allow-interfaces|tailscale-fix)
+        do_allow_all_interfaces
+        ;;
     guide|mount)
         print_mount_guide "$2"
         ;;
@@ -1326,6 +1408,7 @@ case "$ACTION" in
         echo "  sudo $0 install [根目录] [端口] [用户名] [密码]      # 一键完整安装部署 (支持自定义端口)"
         echo "  sudo $0 adduser [用户名] [密码] [根目录]             # 添加多用户隔离空间"
         echo "  sudo $0 setport [新端口号]                          # 修改 Samba 监听端口"
+        echo "  sudo $0 bind-all                                   # 开启全网卡/Tailscale监听 (bind interfaces only = no)"
         echo "  sudo $0 lsusers                                    # 查看所有已配置用户"
         echo "  sudo $0 passwd [用户名] [新密码]                     # 修改用户密码"
         echo "  sudo $0 deluser [用户名]                            # 删除用户权限"

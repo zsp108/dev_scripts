@@ -47,7 +47,7 @@ NC     := \033[0m # No Color
         install-vim-go uninstall-vim-go \
         init-env clean-env \
         install-filebrowser uninstall-filebrowser \
-        install-samba uninstall-samba \
+        install-samba uninstall-samba samba-bind-all samba-allow-interfaces \
         install-nginx-download uninstall-nginx-download \
         install-derper uninstall-derper \
         gitlint gitlint-all pre-commit commit-msg install-hooks remove-hooks list-scripts info version show-regex
@@ -299,6 +299,18 @@ uninstall-samba: ## Uninstall Samba service and configurations
 		printf "$(RED)Error: Samba script not found at $(SAMBA_INSTALL_SCRIPT)$(NC)\n"; \
 		exit 1; \
 	fi
+
+samba-bind-all: ## Allow Samba to listen on all network interfaces including Tailscale/VPN (bind interfaces only = no)
+	@printf "$(BLUE)Configuring Samba for all network interfaces (Tailscale/VPN support)...$(NC)\n"
+	@if [ -f $(SAMBA_INSTALL_SCRIPT) ]; then \
+		chmod +x $(SAMBA_INSTALL_SCRIPT); \
+		sudo ./$(SAMBA_INSTALL_SCRIPT) bind-all; \
+	else \
+		printf "$(RED)Error: Samba script not found at $(SAMBA_INSTALL_SCRIPT)$(NC)\n"; \
+		exit 1; \
+	fi
+
+samba-allow-interfaces: samba-bind-all
 
 install-nginx-download: ## Deploy Nginx HTTP file download server and index watcher
 	@printf "$(BLUE)Deploying Nginx file download server...$(NC)\n"
