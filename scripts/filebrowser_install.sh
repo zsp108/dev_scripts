@@ -14,6 +14,8 @@
 #   2. 快速安装 (自动注册服务并启动):
 #      sudo ./filebrowser_install.sh install [管理目录路径] [监听端口] [管理员密码]
 #      例如: sudo ./filebrowser_install.sh install /data 8080 admin123
+#      指定系统用户: sudo ./filebrowser_install.sh install /data/downloads 8080 --run-user spz
+#      新建目录/文件权限固定为 0755/0644，进程 umask 为 0022。
 #   3. 用户管理 (支持独立目录 Scope 隔离):
 #      sudo ./filebrowser_install.sh adduser [用户名] [密码] [专属目录路径]
 #      例如: sudo ./filebrowser_install.sh adduser alice 123456 /data/users/alice
@@ -52,6 +54,8 @@ COMMON_HOST_FILE="/etc/dev_scripts/.server_host"
 SAMBA_HOST_FILE="/etc/samba/.server_host"
 HOST_RECORD_FILE="${CONFIG_DIR}/.server_host"
 CUSTOM_HOST=""
+CUSTOM_RUN_USER=""
+CUSTOM_RUN_GROUP=""
 DB_FILE="${FILEBROWSER_DB:-$DEFAULT_DB_FILE}"
 LOG_PATH="/var/log/filebrowser.log"
 PID_FILE="/var/run/filebrowser.pid"
@@ -72,6 +76,48 @@ function load_runtime_config {
     DB_FILE="${FILEBROWSER_DB:-${DB_FILE:-$DEFAULT_DB_FILE}}"
     ROOT_DIR="${FILEBROWSER_ROOT:-${ROOT_DIR:-/data}}"
     PORT="${FILEBROWSER_PORT:-${PORT:-8080}}"
+    RUN_USER="${CUSTOM_RUN_USER:-${FILEBROWSER_RUN_USER:-${SUDO_USER:-root}}}"
+    # 切换用户且未指定组时，使用新用户的主组，而非旧配置中的组。
+    if [ -n "$CUSTOM_RUN_USER" ]; then
+        RUN_GROUP="${CUSTOM_RUN_GROUP:-$(id -gn "$RUN_USER" 2>/dev/null || true)}"
+    else
+        RUN_GROUP="${CUSTOM_RUN_GROUP:-${FILEBROWSER_RUN_GROUP:-$(id -gn "$RUN_USER" 2>/dev/null || true)}}"
+    fi
+}
+
+# 系统运行用户与 Web 登录账户相互独立；必须使用已有系统账户。
+function validate_runtime_user {
+    [[ "$RUN_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*\$?$ ]] || log error "无效的系统运行用户: $RUN_USER"
+    id "$RUN_USER" >/dev/null 2>&1 || log error "系统用户不存在: $RUN_USER"
+    [[ "$RUN_GROUP" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*\$?$ ]] || log error "无效的系统运行组: $RUN_GROUP"
+    getent group "$RUN_GROUP" >/dev/null 2>&1 || log error "系统组不存在: $RUN_GROUP"
+    command -v runuser >/dev/null 2>&1 || log error "缺少 runuser，请安装 util-linux 后重试。"
+}
+
+# 只调整服务自身文件与数据根目录，不递归开放现有私有文件。
+function prepare_runtime_permissions {
+    validate_runtime_user
+    [ "$ROOT_DIR" != "/" ] || log error "请指定专用数据目录，不能将 / 的属主改为服务用户。"
+    mkdir -p "$ROOT_DIR" "$(dirname "$DB_FILE")" "$(dirname "$LOG_PATH")"
+    chown "$RUN_USER:$RUN_GROUP" "$ROOT_DIR"
+    chmod 0755 "$ROOT_DIR"
+    if [ -f "$DB_FILE" ]; then
+        chown "$RUN_USER:$RUN_GROUP" "$DB_FILE"
+        chmod 0640 "$DB_FILE"
+    fi
+    touch "$LOG_PATH"
+    chown "$RUN_USER:$RUN_GROUP" "$LOG_PATH"
+    chmod 0640 "$LOG_PATH"
+    runuser -u "$RUN_USER" -g "$RUN_GROUP" -- test -x "$(dirname "$DB_FILE")" ||
+        log error "运行用户无法访问数据库父目录: $(dirname "$DB_FILE")"
+}
+
+function start_direct {
+    load_runtime_config
+    validate_runtime_user
+    nohup runuser -u "$RUN_USER" -g "$RUN_GROUP" -- sh -c \
+        'umask 0022; exec "$@"' sh "$INSTALL_BIN" -d "$DB_FILE" --disableExec=false >> "$LOG_PATH" 2>&1 &
+    echo $! > "$PID_FILE"
 }
 
 # 保存持久化运行时环境配置
@@ -88,6 +134,8 @@ FILEBROWSER_ROOT="${root_dir}"
 FILEBROWSER_PORT="${port}"
 FILEBROWSER_DB="${db_path}"
 FILEBROWSER_LOG="${LOG_PATH}"
+FILEBROWSER_RUN_USER="${RUN_USER}"
+FILEBROWSER_RUN_GROUP="${RUN_GROUP}"
 EOF
     chmod 600 "$ENV_FILE" 2>/dev/null || true
 }
@@ -491,13 +539,17 @@ function init_filebrowser_config {
     mkdir -p "$db_dir"
     mkdir -p "$CONFIG_DIR"
     mkdir -p "$root_dir"
-    chmod -R 0777 "$root_dir" 2>/dev/null || true
+    validate_runtime_user
+    pause_service_if_running
 
     log info "正在初始化 FileBrowser 数据库 ($DB_FILE)..."
 
     if [ ! -f "$DB_FILE" ]; then
         "$INSTALL_BIN" config init -d "$DB_FILE" >> "$logfile" 2>&1
     fi
+
+    # umask 只能移除权限，必须显式覆盖 FileBrowser 的 0750/0640 默认值。
+    "$INSTALL_BIN" config set -d "$DB_FILE" --dirMode 0o755 --fileMode 0o644 >> "$logfile" 2>&1
 
     # 解除最小密码长度限制并初始化系统配置 (开启命令执行权限 --disableExec=false)
     "$INSTALL_BIN" config set -d "$DB_FILE" \
@@ -550,6 +602,7 @@ function init_filebrowser_config {
     done
 
     save_runtime_config "$root_dir" "$port" "$DB_FILE"
+    prepare_runtime_permissions
     log info "FileBrowser 基础配置与管理员账户配置完成。"
 }
 
@@ -622,11 +675,15 @@ ENV_FILE="${ENV_FILE}"
 DEFAULT_DB="${DB_FILE}"
 PID_FILE="${PID_FILE}"
 LOG_FILE="${LOG_PATH}"
+RUN_USER="${RUN_USER}"
+RUN_GROUP="${RUN_GROUP}"
 
 if [ -f "\$ENV_FILE" ]; then
     . "\$ENV_FILE" 2>/dev/null || true
 fi
 DB_FILE="\${FILEBROWSER_DB:-\$DEFAULT_DB}"
+RUN_USER="\${FILEBROWSER_RUN_USER:-\$RUN_USER}"
+RUN_GROUP="\${FILEBROWSER_RUN_GROUP:-\$RUN_GROUP}"
 
 start() {
     if [ -f "\$PID_FILE" ] && kill -0 \$(cat "\$PID_FILE") 2>/dev/null; then
@@ -634,7 +691,8 @@ start() {
         return 0
     fi
     echo "Starting FileBrowser with DB: \$DB_FILE ..."
-    nohup "\$BIN" -d "\$DB_FILE" >> "\$LOG_FILE" 2>&1 &
+    nohup runuser -u "\$RUN_USER" -g "\$RUN_GROUP" -- sh -c \\
+        'umask 0022; exec "\$@"' sh "\$BIN" -d "\$DB_FILE" >> "\$LOG_FILE" 2>&1 &
     echo \$! > "\$PID_FILE"
     sleep 1
     if [ -f "\$PID_FILE" ] && kill -0 \$(cat "\$PID_FILE") 2>/dev/null; then
@@ -692,6 +750,11 @@ EOF
 # 注册系统服务
 function register_service {
     load_runtime_config
+    [ -f "$DB_FILE" ] || log error "数据库不存在: $DB_FILE，请先安装 FileBrowser。"
+    prepare_runtime_permissions
+    pause_service_if_running
+    "$INSTALL_BIN" config set -d "$DB_FILE" --dirMode 0o755 --fileMode 0o644 >> "$logfile" 2>&1
+    save_runtime_config "$ROOT_DIR" "$PORT" "$DB_FILE"
     log info "开始注册 FileBrowser 系统服务 (DB: $DB_FILE)..."
     local s_mgr
     s_mgr="$(detect_service_manager)"
@@ -710,6 +773,9 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+User=${RUN_USER}
+Group=${RUN_GROUP}
+UMask=0022
 EnvironmentFile=-${ENV_FILE}
 ExecStart=${INSTALL_BIN} -d ${DB_FILE} --disableExec=false
 Restart=always
@@ -721,6 +787,15 @@ StandardError=journal
 WantedBy=multi-user.target
 EOF
             chmod 644 "$SYSTEMD_FILE"
+            # 同步本脚本维护的覆盖文件，兼容此前手工修复时创建的配置。
+            mkdir -p "${SYSTEMD_FILE}.d"
+            cat << EOF > "${SYSTEMD_FILE}.d/zz-permissions.conf"
+[Service]
+User=${RUN_USER}
+Group=${RUN_GROUP}
+UMask=0022
+EOF
+            chmod 644 "${SYSTEMD_FILE}.d/zz-permissions.conf"
             systemctl daemon-reload
             systemctl enable "${UNIFIED_SERVICE_NAME}.service" 2>/dev/null || true
             systemctl restart "${UNIFIED_SERVICE_NAME}.service"
@@ -764,6 +839,7 @@ function unregister_service {
             systemctl disable "$UNIFIED_SERVICE_NAME" 2>/dev/null || true
         fi
         rm -f "$SYSTEMD_FILE"
+        rm -f "${SYSTEMD_FILE}.d/zz-permissions.conf"
         if command -v systemctl >/dev/null 2>&1; then
             systemctl daemon-reload 2>/dev/null || true
         fi
@@ -826,8 +902,7 @@ function service_control {
             else
                 case "$action" in
                     start)
-                        nohup "$INSTALL_BIN" -d "$DB_FILE" --disableExec=false >> "$LOG_PATH" 2>&1 &
-                        echo $! > "$PID_FILE"
+                        start_direct
                         log info "FileBrowser 已在后台启动。"
                         ;;
                     stop)
@@ -839,8 +914,7 @@ function service_control {
                         stop_filebrowser_processes
                         rm -f "$PID_FILE"
                         sleep 1
-                        nohup "$INSTALL_BIN" -d "$DB_FILE" --disableExec=false >> "$LOG_PATH" 2>&1 &
-                        echo $! > "$PID_FILE"
+                        start_direct
                         log info "FileBrowser 已重启。"
                         ;;
                     status)
@@ -905,7 +979,7 @@ function pause_service_if_running {
         esac
         sleep 1
     else
-        WAS_RUNNING=false
+        WAS_RUNNING="${WAS_RUNNING:-false}"
     fi
 }
 
@@ -923,8 +997,7 @@ function resume_service_if_was_running {
                 if [ -f "$SYSVINIT_FILE" ]; then
                     "$SYSVINIT_FILE" start >/dev/null 2>&1 || true
                 else
-                    nohup "$INSTALL_BIN" -d "$DB_FILE" --disableExec=false >> "$LOG_PATH" 2>&1 &
-                    echo $! > "$PID_FILE"
+                    start_direct
                 fi
                 ;;
         esac
@@ -1002,6 +1075,9 @@ function do_adduser {
 
     if [ ! -d "$RESOLVED_DIR" ]; then
         mkdir -p "$RESOLVED_DIR"
+        validate_runtime_user
+        chown "$RUN_USER:$RUN_GROUP" "$RESOLVED_DIR"
+        chmod 0755 "$RESOLVED_DIR"
         log info "已自动创建用户隔离物理目录: $RESOLVED_DIR"
     else
         log info "检测到已有物理目录: $RESOLVED_DIR (保留原始文件属性与权限，兼容 Samba)"
@@ -1210,6 +1286,15 @@ function do_install {
     local input_port="$2"
     local input_admin_pass="$3"
     local input_db_path="$4"
+    if [ -t 0 ] && [ -z "$CUSTOM_RUN_USER" ]; then
+        local input_run_user
+        read -r -p "请输入系统运行用户 [默认: $RUN_USER]: " input_run_user
+        if [ -n "$input_run_user" ] && [ "$input_run_user" != "$RUN_USER" ]; then
+            CUSTOM_RUN_USER="$input_run_user"
+        fi
+        load_runtime_config
+    fi
+    validate_runtime_user
 
     echo ""
     echo "========================================================"
@@ -1263,14 +1348,19 @@ function do_install {
     log info "  全局根目录: $ROOT_DIR (管理员可俯瞰全部，普通用户通过 Scope 隔离)"
     log info "  监听端口:   $PORT"
     log info "  数据库路径: $DB_FILE"
+    log info "  系统运行用户: $RUN_USER:$RUN_GROUP (目录 0755 / 文件 0644 / umask 0022)"
     log info "  默认管理员: admin"
 
     prompt_server_host
     install_dependencies
+    # 重装时先释放数据库锁与正在执行的二进制文件；失败时恢复旧服务。
+    pause_service_if_running
+    trap resume_service_if_was_running EXIT
     download_filebrowser
     init_filebrowser_config "$ROOT_DIR" "$PORT" "$ADMIN_PASS" "$DB_FILE"
     configure_firewall "$PORT"
     register_service
+    trap - EXIT
     get_server_host
 
     local s_mgr
@@ -1422,7 +1512,7 @@ function main_menu {
 # ==============================================================================
 # 脚本入口
 # ==============================================================================
-check_permission
+check_permission "$@"
 get_original_user
 detect_system
 load_runtime_config
@@ -1432,8 +1522,19 @@ POSITIONAL_ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         -H|--host)
+            [ $# -ge 2 ] && [ -n "$2" ] || log error "$1 需要参数"
             CUSTOM_HOST="$2"
             save_server_host "$CUSTOM_HOST"
+            shift 2
+            ;;
+        --run-user)
+            [ $# -ge 2 ] && [ -n "$2" ] || log error "$1 需要系统用户名"
+            CUSTOM_RUN_USER="$2"
+            shift 2
+            ;;
+        --run-group)
+            [ $# -ge 2 ] && [ -n "$2" ] || log error "$1 需要系统组名"
+            CUSTOM_RUN_GROUP="$2"
             shift 2
             ;;
         *)
@@ -1443,6 +1544,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 set -- "${POSITIONAL_ARGS[@]}"
+load_runtime_config
 
 ACTION="${1:-}"
 
@@ -1495,6 +1597,9 @@ case "$ACTION" in
         ;;
     help|-h|--help)
         echo "用法:"
+        echo "  全局选项: --run-user <已有系统用户> [--run-group <已有系统组>]"
+        echo "  默认使用已保存的用户或 sudo 调用者；直接 root 运行时默认 root。"
+        echo "  新建目录/文件: 0755/0644，umask: 0022；不递归修改已有私有文件。"
         echo "  sudo $0                                                 # 交互式菜单"
         echo "  sudo $0 install [全局目录] [端口] [管理员密码] [DB路径]   # 完整安装与注册"
         echo "  sudo $0 adduser [用户名] [密码] [隔离目录]                # 添加隔离用户"

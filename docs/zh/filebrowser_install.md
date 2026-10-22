@@ -27,6 +27,20 @@ sudo ./scripts/filebrowser_install.sh
 sudo ./scripts/filebrowser_install.sh install /personal/samba 50002 "Admin@123456" /personal/filebrowser/filebrowser.db --host rmlb1495562.bohrium.tech
 ```
 
+### 系统运行用户与文件权限
+
+可通过 `--run-user` 指定已有 Linux 用户，`--run-group` 可选，默认使用该用户的主组：
+
+```bash
+sudo ./scripts/filebrowser_install.sh install /data/downloads 8080 '自定义管理员密码' /data/filebrowser/filebrowser.db --run-user spz
+```
+
+未指定时优先复用已保存的用户，其次使用 sudo 调用者；直接以 root 执行时默认 root。交互安装也会询问运行用户。系统运行用户与网页登录账户相互独立。
+
+配置会保存到 `/etc/filebrowser/filebrowser.env`，供服务注册、重启和重装复用。systemd、SysVinit 和后台启动均使用指定用户与组，umask 为 `0022`；FileBrowser 新建目录为 `0755`，新建/上传文件为 `0644`。数据库和运行日志归运行用户所有，权限为 `0640`。
+
+安装会调整数据根目录的属主和权限，不再递归设置 `777`，也不会递归修改已有私有数据。旧目录或从其他程序复制来的文件仍可能需要单独调整权限；数据根目录与数据库路径的所有父目录必须允许运行用户进入。Nginx 访问的数据目录父路径也需要允许 `www-data` 遍历。
+
 ### 3. 多用户管理与 Scope 隔离
 ```bash
 # 添加隔离普通用户 (例如与 Samba 隔离目录协同)

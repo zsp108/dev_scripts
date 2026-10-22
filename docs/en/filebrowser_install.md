@@ -26,6 +26,20 @@ sudo ./scripts/filebrowser_install.sh
 sudo ./scripts/filebrowser_install.sh install /personal/samba 50002 "Admin@123456" /personal/filebrowser/filebrowser.db --host rmlb1495562.bohrium.tech
 ```
 
+### System User and File Permissions
+
+Use `--run-user` to select an existing Linux user. The optional `--run-group` defaults to that user's primary group:
+
+```bash
+sudo ./scripts/filebrowser_install.sh install /data/downloads 8080 'your-admin-password' /data/filebrowser/filebrowser.db --run-user spz
+```
+
+The default is the saved user, then the sudo caller, or root when invoked directly as root. Interactive installation also prompts for the runtime user. This system account is independent of the web login account.
+
+The selection is saved in `/etc/filebrowser/filebrowser.env` and reused for service registration, restarts and reinstalls. systemd, SysVinit and background startup use the selected user/group with umask `0022`. FileBrowser creates directories with `0755` and new/uploaded files with `0644`. Its database and runtime log are owned by the selected user with mode `0640`.
+
+Installation changes ownership and permissions of the data root itself, replacing the previous recursive `777` operation. Existing private data is preserved. Old directories and files copied by other tools may need separate permission changes. Parent directories of the data root and database must permit the runtime user to traverse them; paths served by Nginx must also permit `www-data` to traverse their parents.
+
 ### 3. User Management & Scope Isolation
 ```bash
 # Add an isolated user
