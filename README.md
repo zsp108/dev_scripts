@@ -114,6 +114,7 @@ If you prefer not to use the Makefile, or need to pass complex custom parameters
 | `scan_ip / scan_ip2` | [scan_ip_zh](docs/zh/scan_ip.md) | [scan_ip_en](docs/en/scan_ip.md) |
 | `v2ray_conf_setting.sh` | [v2ray_conf_setting_zh](docs/zh/v2ray_conf_setting.md) | [v2ray_conf_setting_en](docs/en/v2ray_conf_setting.md) |
 | `codex_switch.sh` | [codex_switch_zh](docs/zh/codex_switch.md) | [codex_switch_en](docs/en/codex_switch.md) |
+| `ts_routes.sh / ts-routes.bat` | [ts_routes_zh](docs/zh/ts_routes.md) | [ts_routes_en](docs/en/ts_routes.md) |
 
 ### 其他指南 / Other Guides
 - [Git 提交规范指南 / Git Commit Guide](docs/git-commit-guide.md)
