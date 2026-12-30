@@ -30,6 +30,9 @@ DOMAIN="${DOMAIN:-rmlb1495562.bohrium.tech}"
 PORT="${PORT:-50003}"
 STUN_PORT="${STUN_PORT:-3478}"
 ENABLE_STUN="${ENABLE_STUN:-true}"
+REGION_ID="${REGION_ID:-900}"
+REGION_CODE="${REGION_CODE:-custom-derp}"
+REGION_NAME="${REGION_NAME:-Custom DERP}"
 APP_DIR="${APP_DIR:-/root/derp}"
 LOG_FILE="${LOG_FILE:-${APP_DIR}/derper.log}"
 CERTS_DIR="${CERTS_DIR:-${APP_DIR}/certs}"
@@ -155,6 +158,99 @@ function build_and_install_derper {
     log info "✅ derper 编译就绪: ${DERPER_BIN}"
 }
 
+# 刷新系统服务管理器 (解决部分 systemd 机器需执行 daemon-reload 才会显示 service 的问题)
+function reload_service_manager {
+    if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+        if systemctl daemon-reload 2>/dev/null; then
+            log info "已执行 systemctl daemon-reload 刷新系统服务列表。"
+        fi
+    fi
+}
+
+# 计算证书 DER 格式的 SHA-256 指纹 (用于 Tailscale derpMap 的 CertName: sha256-raw:<hash>)
+function get_cert_sha256_raw {
+    local cert_file="$1"
+    [ -f "$cert_file" ] || return 0
+    command -v openssl >/dev/null 2>&1 || return 0
+
+    local hash=""
+    if command -v sha256sum >/dev/null 2>&1; then
+        hash="$(openssl x509 -in "$cert_file" -outform DER 2>/dev/null | sha256sum | awk '{print $1}')"
+    elif command -v shasum >/dev/null 2>&1; then
+        hash="$(openssl x509 -in "$cert_file" -outform DER 2>/dev/null | shasum -a 256 | awk '{print $1}')"
+    fi
+
+    if [ -n "$hash" ]; then
+        echo "sha256-raw:${hash}"
+    fi
+}
+
+# 输出 Tailscale 后台 Access Controls (ACL) derpMap 配置片段
+function print_tailscale_derp_map {
+    local domain="${1:-$DOMAIN}"
+    local port="${2:-$PORT}"
+    local stun_p="${3:-$STUN_PORT}"
+    local enable_stun="${4:-$ENABLE_STUN}"
+    local region_id="${5:-$REGION_ID}"
+    local region_code="${6:-$REGION_CODE}"
+    local region_name="${7:-$REGION_NAME}"
+    local certs_dir="${8:-$CERTS_DIR}"
+
+    local ipv4_line=""
+    if [[ "$domain" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        ipv4_line="\"IPv4\":     \"${domain}\","
+    fi
+
+    local stun_port_val="$stun_p"
+    local omit_comment="如需仅使用自建 DERP、禁用官方节点请取消注释"
+    if [ "$enable_stun" != "true" ]; then
+        stun_port_val="-1"
+        omit_comment="当前节点未开启 STUN，建议保持注释以保留官方 STUN 的 P2P 打洞能力"
+    fi
+
+    local cert_file="${certs_dir}/${domain}.crt"
+    local cert_name=""
+    cert_name="$(get_cert_sha256_raw "$cert_file")"
+
+    echo ""
+    echo -e "\033[36m==============================================================================\033[0m"
+    echo -e "\033[36m  📋 Tailscale 后台 derpMap 配置 (Access Controls -> JSON)                    \033[0m"
+    echo -e "\033[36m==============================================================================\033[0m"
+    echo -e "  打开 \033[4mhttps://login.tailscale.com/admin/acls/file\033[0m，将以下内容合并到 ACL 配置中："
+    echo -e "  (提示: 900-999 为自定义 RegionID；多节点请递增 RegionID 如 901/902，或在 Nodes 中追加)"
+    echo ""
+    echo "  \"derpMap\": {"
+    echo "    // \"OmitDefaultRegions\": true, // ${omit_comment}"
+    echo "    \"Regions\": {"
+    echo "      \"${region_id}\": {"
+    echo "        \"RegionID\":   ${region_id},"
+    echo "        \"RegionCode\": \"${region_code}\","
+    echo "        \"RegionName\": \"${region_name} (${domain})\","
+    echo "        \"Nodes\": ["
+    echo "          {"
+    echo "            \"Name\":     \"${region_id}a\","
+    echo "            \"RegionID\": ${region_id},"
+    echo "            \"HostName\": \"${domain}\","
+    if [ -n "$ipv4_line" ]; then
+        echo "            ${ipv4_line}"
+    fi
+    echo "            \"DERPPort\": ${port},"
+    echo "            \"STUNPort\": ${stun_port_val},"
+    if [ -n "$cert_name" ]; then
+        echo "            \"CertName\": \"${cert_name}\""
+    else
+        echo "            \"InsecureForTests\": true // 未找到本地证书 (${cert_file})；部署后建议替换为 CertName: \"sha256-raw:<指纹>\""
+    fi
+    echo "          }"
+    echo "        ]"
+    echo "      }"
+    echo "    }"
+    echo "  }"
+    echo ""
+    echo -e "  保存后在客户端执行 \033[33mtailscale netcheck\033[0m 验证新节点连通性与延迟。"
+    echo -e "\033[36m==============================================================================\033[0m"
+}
+
 # 注册系统服务 (生成 /etc/init.d/derper)
 function register_derper_service {
     local domain="$1"
@@ -258,6 +354,14 @@ exit 0
 EOF
 
     chmod +x /etc/init.d/derper
+
+    if command -v update-rc.d >/dev/null 2>&1; then
+        update-rc.d derper defaults >/dev/null 2>&1 || true
+    elif command -v chkconfig >/dev/null 2>&1; then
+        chkconfig --add derper >/dev/null 2>&1 || true
+    fi
+
+    reload_service_manager
     log info "✅ 系统服务注册完成: /etc/init.d/derper"
 }
 
@@ -284,8 +388,8 @@ function do_install {
     register_derper_service "$domain" "$port" "$stun_p" "$ENABLE_STUN"
 
     log info "正在启动 derper 服务..."
-    service derper restart || /etc/init.d/derper restart
-    service derper status || /etc/init.d/derper status
+    SYSTEMD_PAGER=cat service derper restart || /etc/init.d/derper restart
+    SYSTEMD_PAGER=cat service derper status || /etc/init.d/derper status
 
     echo ""
     echo -e "\033[32m==============================================================================\033[0m"
@@ -296,7 +400,37 @@ function do_install {
     echo -e "  • 证书兼容规范:   \033[32m365 天有效期 (符合 iOS 13+ / macOS 10.15+ 苹果 398天策略)\033[0m"
     echo -e "  • 运维命令:       \033[33mservice derper {start|stop|restart|status|logs}\033[0m"
     echo -e "  • 重新生成证书:   \033[33msudo $0 gencert [域名/IP]\033[0m"
+    echo -e "  • 查看 derpMap:   \033[33m$0 derpmap\033[0m"
     echo -e "\033[32m==============================================================================\033[0m"
+
+    print_tailscale_derp_map "$domain" "$port" "$stun_p" "$ENABLE_STUN" "$REGION_ID" "$REGION_CODE" "$REGION_NAME" "$CERTS_DIR"
+}
+
+# 输出当前或指定节点的 Tailscale derpMap 配置
+function do_derpmap {
+    local domain="$1"
+    local port="$2"
+    local stun_p="$3"
+    local enable_stun="$ENABLE_STUN"
+    local certs_dir="$CERTS_DIR"
+
+    if [ -z "$domain" ] && [ -f "/etc/init.d/derper" ]; then
+        domain="$(sed -n 's/^DOMAIN="\([^"]*\)"/\1/p' /etc/init.d/derper | head -n 1)"
+        port="${port:-$(sed -n 's/^PORT="\([^"]*\)"/\1/p' /etc/init.d/derper | head -n 1)}"
+        stun_p="${stun_p:-$(sed -n 's/^STUN_PORT="\([^"]*\)"/\1/p' /etc/init.d/derper | head -n 1)}"
+        local init_certs_dir
+        init_certs_dir="$(sed -n 's/^CERTS_DIR="\([^"]*\)"/\1/p' /etc/init.d/derper | head -n 1)"
+        [ -n "$init_certs_dir" ] && certs_dir="$init_certs_dir"
+        if grep -q -- "-stun=false" /etc/init.d/derper 2>/dev/null; then
+            enable_stun="false"
+        fi
+    fi
+
+    domain="${domain:-$DOMAIN}"
+    port="${port:-$PORT}"
+    stun_p="${stun_p:-$STUN_PORT}"
+
+    print_tailscale_derp_map "$domain" "$port" "$stun_p" "$enable_stun" "$REGION_ID" "$REGION_CODE" "$REGION_NAME" "$certs_dir"
 }
 
 # 仅重新签发合规证书并重启服务
@@ -308,7 +442,8 @@ function do_gencert {
         log info "正在重启 derper 以加载新证书..."
         service derper restart || /etc/init.d/derper restart
     fi
-    log info "🎉 证书更新完成并已成功加载！"
+    log info "🎉 证书更新完成并已成功加载！请注意同步更新 Tailscale 后台 derpMap 中的 CertName 指纹："
+    do_derpmap "$target_d"
 }
 
 # 卸载 DERP 服务
@@ -319,7 +454,16 @@ function do_uninstall {
 
     if [ -f "/etc/init.d/derper" ]; then
         service derper stop 2>/dev/null || /etc/init.d/derper stop 2>/dev/null || true
+        if command -v update-rc.d >/dev/null 2>&1; then
+            update-rc.d -f derper remove >/dev/null 2>&1 || true
+        elif command -v chkconfig >/dev/null 2>&1; then
+            chkconfig --del derper >/dev/null 2>&1 || true
+        fi
         rm -f /etc/init.d/derper
+        reload_service_manager
+        if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+            systemctl reset-failed derper 2>/dev/null || true
+        fi
         log info "已注销并删除 /etc/init.d/derper"
     fi
 
@@ -366,12 +510,24 @@ case "$ACTION" in
     gencert|cert|ssl)
         do_gencert "$2"
         ;;
+    derpmap|config)
+        do_derpmap "$2" "$3" "$4"
+        ;;
     uninstall|-u|--uninstall|remove)
         do_uninstall
         ;;
     start|stop|restart|status|logs)
         if [ -f "/etc/init.d/derper" ]; then
-            service derper "$ACTION" || /etc/init.d/derper "$ACTION"
+            if [ "$ACTION" = "logs" ]; then
+                /etc/init.d/derper logs
+            else
+                if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+                    if ! systemctl cat derper.service >/dev/null 2>&1; then
+                        reload_service_manager
+                    fi
+                fi
+                SYSTEMD_PAGER=cat service derper "$ACTION" || /etc/init.d/derper "$ACTION"
+            fi
         else
             log error "未找到 derper 系统服务，请先执行安装: sudo $0"
         fi
@@ -382,6 +538,7 @@ case "$ACTION" in
         echo "  sudo $0 [域名] [端口] [STUN端口]                     # 指定参数安装部署"
         echo "  sudo $0 --no-stun                                   # 安装并关闭 STUN"
         echo "  sudo $0 gencert [域名/IP]                            # 重新生成 365 天 Apple 合规自签证书"
+        echo "  $0 derpmap [域名] [端口] [STUN端口]                  # 输出 Tailscale 后台 derpMap 配置"
         echo "  sudo $0 start|stop|restart|status|logs              # 服务生命周期管理"
         echo "  sudo $0 uninstall                                   # 停止并卸载 DERP 服务"
         exit 0

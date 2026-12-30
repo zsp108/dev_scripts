@@ -9,9 +9,10 @@
    - 默认开启 STUN 端口（默认 3478 UDP），并在防火墙中自动放行对应端口；
    - 让 Tailscale 客户端执行 `tailscale netcheck` 时能够正常获取公网映射地址，恢复两端设备间的 P2P UDP 直连打洞能力。
 3. **服务守护与管理**：
-   - 自动注册 `/etc/init.d/derper` 系统服务，支持一键启停、状态监控与实时日志查看。
-4. **一键重新生成合规证书**：
-   - 提供 `gencert` 命令，支持已有老节点一键无损重签 365 天合规新证书并热加载。
+   - 自动注册 `/etc/init.d/derper` 系统服务，并在 systemd 环境下自动执行 `systemctl daemon-reload` 刷新服务列表，支持一键启停、状态监控与实时日志查看。
+4. **一键重新生成合规证书 & 自动输出 Tailscale `derpMap` 配置**：
+   - 提供 `gencert` 命令，支持已有老节点一键无损重签 365 天合规新证书并热加载；
+   - 部署完成后自动输出可直接复制到 Tailscale 后台 Access Controls 的 `derpMap` 配置片段，也可随时执行 `derpmap` 子命令查看。
 
 ---
 
@@ -52,7 +53,16 @@ tail -f /root/derp/derper.log
 service derper restart
 ```
 
-### 5. 卸载 DERP 服务
+### 5. 查看 Tailscale 后台 `derpMap` 配置
+```bash
+# 输出当前已部署节点的 derpMap 配置（可直接粘贴到 Tailscale Access Controls）
+./scripts/derper_install.sh derpmap
+
+# 或指定域名/端口/STUN端口生成
+REGION_ID=901 ./scripts/derper_install.sh derpmap derp.example.com 50003 3478
+```
+
+### 6. 卸载 DERP 服务
 ```bash
 sudo ./scripts/derper_install.sh uninstall
 # 或通过 Makefile:

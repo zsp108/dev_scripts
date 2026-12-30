@@ -9,9 +9,10 @@ An automated deployment and operations script for Tailscale Custom DERP Relay an
    - Enables STUN UDP port (default 3478 UDP) with automatic firewall configuration.
    - Restores NAT mapping detection in `tailscale netcheck` and enables direct peer-to-peer UDP hole punching.
 3. **Service Daemon & Operations**:
-   - Registers `/etc/init.d/derper` service with start, stop, restart, status, and live log tailing.
-4. **One-Click Certificate Regeneration**:
+   - Registers `/etc/init.d/derper` service and automatically runs `systemctl daemon-reload` on systemd hosts so `service derper` is immediately available, supporting start, stop, restart, status, and live log tailing.
+4. **One-Click Certificate Regeneration & Tailscale `derpMap` Output**:
    - Supports `gencert` command to regenerate and hot-reload Apple-compliant certificates on existing servers.
+   - Automatically prints a ready-to-paste Tailscale Admin Console `derpMap` snippet after installation (or anytime via the `derpmap` subcommand).
 
 ---
 
@@ -49,7 +50,16 @@ service derper logs
 service derper restart
 ```
 
-### 5. Uninstall DERP Service
+### 5. Print Tailscale `derpMap` Configuration
+```bash
+# Print derpMap JSON for the currently installed node
+./scripts/derper_install.sh derpmap
+
+# Or generate for a custom domain/port/STUN port
+REGION_ID=901 ./scripts/derper_install.sh derpmap derp.example.com 50003 3478
+```
+
+### 6. Uninstall DERP Service
 ```bash
 sudo ./scripts/derper_install.sh uninstall
 ```
